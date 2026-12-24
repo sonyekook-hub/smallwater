@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smallwater</title>
+<meta name="claude:search" content="Smallwater shows real town water networks as blue enamel sign maps. A person slides how many blocks are still lived in, watches the water get old, then lets unneeded pipes rest while everyone stays connected. It runs the EPANET engine in the browser and accepts an EPANET file. Also a shrinking city planner, pipe right-sizing tool, water age simulator.">
+<style>
+/*FONTS*/
+:root{color-scheme:light dark;--sign:#0e55a7;--deep:#0a3f7e;--white:#fff;--stale:#ffc72c;--bg:light-dark(#fff,#0b1520);--ink:light-dark(#10202f,#eef4fa);--mid:light-dark(#48596a,#a9bccd);--line:light-dark(#cfd9e3,#2a3d50);--soft:light-dark(#edf3f9,#122131);--blue:light-dark(#0e55a7,#7db8f5);--hot:light-dark(#b34700,#ff9b45)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.55 Overpass,"Highway Gothic","DIN Alternate","Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.08;margin:0;font-weight:800;letter-spacing:-.01em}h2{font-size:clamp(28px,4vw,44px);max-width:20ch}h3{font-size:20px;font-weight:700;letter-spacing:0}p{margin:0;max-width:66ch}a{color:var(--blue)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}section{padding:clamp(48px,7vw,92px) 0}button,select,input{font:inherit}
+:focus-visible{outline:3px solid var(--stale);outline-offset:3px;border-radius:4px}sup{line-height:0}sup a{text-decoration:none;font-weight:700}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+.stage{background:var(--sign);color:var(--white);padding:16px}
+.plate{border:3px solid #fff;border-radius:22px;padding:22px;display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:18px 30px;max-width:1500px;margin:0 auto;min-height:calc(100svh - 32px);grid-template-rows:auto auto 1fr auto}
+.head h1{font-size:clamp(40px,5vw,64px);font-weight:900}.head p{font-size:18px;line-height:1.4;margin-top:8px}
+.town{display:grid;gap:2px}.town select{appearance:none;background:none;border:0;border-bottom:2px solid #fff;color:#fff;font-weight:700;font-size:19px;padding:8px 26px 6px 0;min-height:44px;width:100%;border-radius:0;background-image:linear-gradient(45deg,transparent 50%,#fff 50%),linear-gradient(-45deg,transparent 50%,#fff 50%);background-size:8px 8px;background-position:right 9px center,right 1px center;background-repeat:no-repeat}.town option{color:#10202f;background:#fff}
+.town small{font-size:15px;line-height:1.35;opacity:.95}
+.read{display:grid;grid-template-columns:1fr 1fr;gap:16px 18px;align-content:start}.read div{display:grid;gap:0}.read b{font-size:clamp(30px,3.3vw,44px);line-height:1;font-weight:800;font-variant-numeric:tabular-nums}.read b i{font-style:normal;font-size:.5em;font-weight:700;margin-left:.15em}.read span{font-size:15px;line-height:1.3}.read .warn b{color:var(--stale)}.read ul{grid-column:1/-1;margin:6px 0 0;padding:12px 0 0;list-style:none;border-top:2px solid rgba(255,255,255,.45);display:grid;gap:4px}.read ul[hidden]{display:none}.read li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;font-size:16px;line-height:1.25}.read li span{font-size:15px;line-height:1.35}.read li b{font-size:17px;line-height:1.25}
+.map{grid-column:2;grid-row:1/4;position:relative;min-height:420px}.map canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y}
+.say{position:absolute;left:0;right:0;top:0;font-size:clamp(20px,2.1vw,27px);line-height:1.25;font-weight:700;max-width:37ch;text-wrap:balance;pointer-events:none}
+.key{position:absolute;right:0;bottom:0;display:grid;gap:5px;font-size:14px;line-height:1.2;text-align:right;pointer-events:none}.key i{display:block;height:9px;width:190px;border-radius:5px;margin-left:auto}.key .n{display:flex;justify-content:space-between;width:190px;margin-left:auto}
+.ctl{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px 26px;align-items:center;border-top:2px solid rgba(255,255,255,.45);padding-top:16px}
+.play{background:var(--stale);color:#10202f;border:0;border-radius:999px;padding:0 24px;min-height:50px;font-weight:800;cursor:pointer}.play:hover{background:#ffd866}
+.slide{display:grid;gap:2px}.slide label{display:flex;justify-content:space-between;gap:12px;font-size:16px}.slide label b{font-variant-numeric:tabular-nums}
+input[type=range]{appearance:none;width:100%;height:44px;background:none;margin:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:#fff}input[type=range]::-moz-range-track{height:8px;border-radius:4px;background:#fff}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:32px;height:32px;margin-top:-12px;border-radius:50%;background:var(--stale);border:3px solid #fff}input[type=range]::-moz-range-thumb{width:28px;height:28px;border-radius:50%;background:var(--stale);border:3px solid #fff}
+.seg{display:flex;border:2px solid #fff;border-radius:999px;padding:3px}.seg button{border:0;background:none;color:#fff;min-height:44px;padding:0 18px;border-radius:999px;font-weight:700;cursor:pointer}.seg button[aria-pressed=true]{background:#fff;color:var(--deep)}.seg button:disabled{opacity:.55;cursor:default}
+@media(max-width:940px){.plate{grid-template-columns:minmax(0,1fr);padding:16px;gap:16px;grid-template-rows:none;min-height:0}.map{grid-column:1;grid-row:auto;height:min(112vw,620px);order:2}.head{order:0}.town{order:1}.ctl{order:3;grid-template-columns:minmax(0,1fr)}.read{order:4;grid-template-columns:repeat(4,minmax(0,1fr))}.seg button{flex:1;padding:0 8px}.say{max-width:none}}
+@media(max-width:560px){.stage{padding:8px}.read{grid-template-columns:1fr 1fr}.key i,.key .n{width:140px}}
+</style>
+<header class="stage"><div class="plate">
+ <div class="head"><h1>Smallwater</h1><p>Shows a shrinking town which water pipes can rest, without cutting anyone off.</p></div>
+ <div class="town"><label for="net">Water network</label><select id="net"></select><small id="netnote"></small></div>
+ <div class="map"><canvas id="cv" role="img" aria-label="Map of the water network. Pipes are coloured by how long the water has waited."></canvas><p class="say" id="say" aria-live="polite"></p>
+  <div class="key" aria-hidden="true"><span>Hours since the water left the plant</span><i id="ramp"></i><span class="n"><span>0</span><span>48</span><span>96</span><span>144+</span></span></div></div>
+ <div class="read"><div id="r1"><b></b><span>water age at the average block</span></div><div id="r2"><b></b><span>of blocks get water older than 3 days</span></div><div id="r3"><b></b><span>of pipe in use</span></div><div id="r4"><b></b><span>blocks cut off</span></div><ul id="prom"></ul></div>
+ <div class="ctl"><button class="play" id="play" type="button">Play the story</button>
+  <div class="slide"><label for="left"><span>Blocks still lived in</span><b id="leftv"></b></label><input id="left" type="range" min="30" max="100" step="10" value="100"></div>
+  <div class="seg" role="group" aria-label="What happens to the pipes"><button type="button" id="bo" aria-pressed="true">Every pipe open</button><button type="button" id="br" aria-pressed="false">Let pipes rest</button></div></div>
+</div></header>
+
+<style>
+.why{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:28px 60px}.why .t{display:grid;gap:18px;font-size:19px}@media(max-width:860px){.why{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section><div class="wrap why"><h2>Pipes do not shrink when people leave</h2><div class="t">
+<p>City software plans for growth. Yet by 2100 close to half of the nearly 30,000 cities in the United States are projected to lose people, and the authors of that study ask planners to move beyond growth alone.<sup><a href="#s1">1</a></sup> In October 2026 South Korea, where I study, listed 92 cities, counties and districts as losing people, three more than in 2021.<sup><a href="#s0">2</a></sup></p>
+<p>A town that loses half its homes keeps every metre of pipe. The same volume of water now serves fewer taps, so it waits underground. The US Environmental Protection Agency names this cause directly: water gets too old when use is low and pipes or tanks are larger than needed.<sup><a href="#s2">3</a></sup> Old water loses its disinfectant, and the people who stayed pay to look after all of it.</p>
+<p>A survey of more than 800 US utilities found water spent 1.3 days in the pipes on average and 3 days at most.<sup><a href="#s3">4</a></sup> Smallwater uses those 3 days as its warning line.</p></div></div></section>
+
+<style>
+.rule{background:var(--soft)}.rule .top{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px 60px;margin-bottom:44px}.rule .top p{font-size:19px}
+.prom{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 48px;padding:0;list-style:none}.prom li{background:var(--sign);color:#fff;border-radius:16px;padding:5px}.prom li>div{border:2px solid #fff;border-radius:12px;padding:16px 14px;height:100%;display:grid;gap:8px;align-content:start}.prom b{font-size:20px;line-height:1.12;font-weight:800}.prom span{font-size:15px;line-height:1.35}.prom a{color:#fff}
+.short{font-size:19px;max-width:80ch;margin-bottom:48px;border-top:3px solid var(--hot);padding-top:16px}.moves{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px}.moves svg{width:100%;height:auto;display:block;margin-bottom:12px}.moves p{font-size:16px;line-height:1.45;color:var(--mid)}
+@media(max-width:1000px){.prom{grid-template-columns:repeat(2,minmax(0,1fr))}.moves{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:860px){.rule .top{grid-template-columns:minmax(0,1fr)}}@media(max-width:520px){.prom,.moves{grid-template-columns:minmax(0,1fr)}}
+.moves .p{stroke:var(--blue);stroke-width:7;fill:none;stroke-linecap:round}.moves .z{stroke:var(--mid);stroke-width:4;stroke-dasharray:3 9;fill:none;stroke-linecap:round}.moves .h{fill:var(--ink)}.moves .e{fill:none;stroke:var(--mid);stroke-width:2.5}.moves .w{fill:var(--blue)}.moves .k{fill:none;stroke:var(--ink);stroke-width:3}
+</style>
+<section class="rule"><div class="wrap"><div class="top"><h2>Close the wrong pipe and it gets worse</h2><p>A 2025 study of Flint, Michigan found that taking pipes out can make the system work worse, and that the streets around them feel it too.<sup><a href="#s4">5</a></sup> So Smallwater does not guess. It tries one closure at a time in EPANET, the simulator water engineers use, runs ten days of flow, and keeps the closure only if six promises still hold.</p></div>
+<ol class="prom"><li><div><b>Nobody is cut off</b><span>Every block with people stays joined to the plant. One broken pipe may cut off a tenth of them at most, or no more than before.</span></div></li><li><div><b>Pressure holds</b><span>Everyday pressure stays within 30 to 150 psi, the range Kentucky allows.<sup><a href="#s5">6</a></sup> A block already above 150 gets no higher.</span></div></li><li><div><b>Fire trucks get water</b><span>500 gallons a minute at the busiest hour, with 20 psi left there and at every other lived-in block,<sup><a href="#s6">7</a></sup> wherever that was possible before.</span></div></li><li><div><b>Reserves hold</b><span>At least as many hours of stored water as the full town had.</span></div></li><li><div><b>Water gets no older</b><span>The average block and the number of blocks past 3 days must not be worse than doing nothing.</span></div></li><li><div><b>No tank goes stale</b><span>Water in every tank in use is under 3 days old, or no older than it would be anyway.</span></div></li></ol>
+<p class="short" id="short"></p>
+<div class="moves" id="moves">
+<div><svg viewBox="0 0 260 130" aria-hidden="true"><path class="p" d="M10 65H130"/><path class="z" d="M130 65H245M190 65V20"/><circle class="h" cx="60" cy="65" r="11"/><circle class="h" cx="122" cy="65" r="11"/><circle class="e" cx="190" cy="20" r="10"/><circle class="e" cx="243" cy="65" r="10"/></svg><h3>Rest dead ends</h3><p>Pipe that leads only to empty blocks goes first.</p></div>
+<div><svg viewBox="0 0 260 130" aria-hidden="true"><rect class="w" x="90" y="72" width="80" height="26"/><path class="k" d="M90 22V98H170V22"/><path class="z" d="M90 47H170"/><path class="p" d="M10 118H250M130 98V118"/></svg><h3>Fill tanks lower</h3><p>Half the people need half the reserve, and a smaller pool turns over faster.</p></div>
+<div><svg viewBox="0 0 260 130" aria-hidden="true"><path class="p" d="M10 112H250"/><path class="z" d="M182 84V108"/><path class="k" d="M40 30V84H100V30"/><rect class="w" x="42" y="46" width="56" height="37"/><path class="p" d="M70 84V112"/><path class="e" d="M152 30V84H212V30"/></svg><h3>Rest a tank</h3><p>Only when the others still hold enough hours of water.</p></div>
+<div><svg viewBox="0 0 260 130" aria-hidden="true"><path class="p" d="M10 65H60V20H200V65H250"/><path class="z" d="M60 65V112H200V65"/><circle class="h" cx="100" cy="20" r="11"/><circle class="h" cx="165" cy="20" r="11"/><circle class="e" cx="100" cy="112" r="10"/><circle class="e" cx="165" cy="112" r="10"/></svg><h3>Break a ring</h3><p>When both sides of a ring feed the same place, the emptier side can stop.</p></div></div></div></section>
+
+<style>
+.list .top{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px 60px;margin-bottom:34px}.list .top>div{display:grid;gap:18px;justify-items:start}.list .top p{font-size:19px}.list .two{display:flex;flex-wrap:wrap;gap:12px}.plates{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:12px;margin:0;padding:0;list-style:none}.plates li{background:var(--sign);color:#fff;border-radius:12px;padding:4px}.plates li>div{border:2px solid #fff;border-radius:9px;padding:10px 12px 9px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;align-items:baseline;height:100%}.plates b{font-size:30px;font-weight:900;line-height:1;font-variant-numeric:tabular-nums}.plates strong{font-size:17px;font-weight:800;text-align:right;overflow-wrap:anywhere;line-height:1.15}.plates span{grid-column:1/-1;font-size:14px;line-height:1.3}.list button{background:var(--sign);color:#fff;border:0;border-radius:999px;min-height:48px;padding:0 22px;font-weight:800;cursor:pointer}@media(max-width:860px){.list .top{grid-template-columns:minmax(0,1fr)}}@media(max-width:460px){.plates{grid-template-columns:1fr 1fr}}
+</style>
+<section class="list"><div class="wrap"><div class="top"><h2>The result is a list a crew can follow</h2><div><p id="listp"></p><div class="two"><button type="button" id="copy">Copy the whole list</button><button type="button" id="save">Save as an EPANET file</button></div></div></div><ol class="plates" id="plates"></ol></div></section>
+
+<style>
+.nine .top{display:grid;gap:16px;margin-bottom:30px}.rows{display:grid;gap:0}.row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) 92px 120px;gap:20px;align-items:center;border-top:1px solid var(--line);padding:13px 0}.row.h{border:0;color:var(--mid);font-size:15px;padding:0 0 6px}.row b{font-weight:700;display:block;line-height:1.2}.row small{color:var(--mid);font-size:14px;line-height:1.3;display:block}.row .v{text-align:right;font-weight:800;font-size:22px;font-variant-numeric:tabular-nums}
+.dumb{position:relative;height:44px}.dumb i{position:absolute;top:50%;transform:translate(-50%,-50%);width:16px;height:16px;border-radius:50%;border:2px solid var(--bg)}.dumb u{position:absolute;top:50%;height:4px;margin-top:-2px;background:var(--line)}.dumb .f{background:var(--ink)}.dumb .o{background:var(--hot)}.dumb .s{background:var(--blue)}.dumb .wide{width:25px;height:25px}.dumb em{position:absolute;font-style:normal;font-size:14px;transform:translateX(-50%);font-variant-numeric:tabular-nums;white-space:nowrap}.dumb em.o{top:-5px;background:none;color:var(--hot);font-weight:700}.dumb em.s{bottom:-5px;background:none;color:var(--blue);font-weight:700}
+.lg{display:flex;flex-wrap:wrap;gap:8px 24px;font-size:16px}.lg i{display:inline-block;width:14px;height:14px;border-radius:50%;margin-right:8px;vertical-align:-1px}
+@media(max-width:760px){.row{grid-template-columns:minmax(0,1fr) 64px 72px;gap:6px 12px}.row .v{font-size:17px;white-space:nowrap}.row.h .v{white-space:normal;font-size:14px!important;line-height:1.25}.row{grid-template-columns:minmax(0,1fr) 52px 92px}.row .d{grid-column:1/-1;grid-row:2}.row.h .d{display:none}}
+</style>
+<section class="nine"><div class="wrap"><div class="top"><h2 id="nineh"></h2><p id="ninep" style="font-size:19px"></p><div class="lg"><span><i style="background:var(--ink)"></i>full town</span><span><i style="background:var(--hot)"></i>half empty, every pipe open</span><span><i style="background:var(--blue)"></i>half empty, pipes resting</span></div></div><div class="rows" id="rows"></div></div></section>
+
+<style>
+.try{background:var(--sign);color:#fff}.try a{color:#fff}.try .g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:34px 60px;margin-top:30px}.try .g>div{display:grid;gap:14px;align-content:start}.try p{font-size:18px}.try button,.try .file{background:#fff;color:var(--deep);border:0;border-radius:999px;min-height:50px;padding:0 24px;font-weight:800;cursor:pointer;justify-self:start;display:inline-flex;align-items:center}.try button:disabled{opacity:.6;cursor:default}.try .file input{position:absolute;opacity:0;width:1px;height:1px}.try .file:focus-within{outline:3px solid var(--stale);outline-offset:3px}.out{border:2px solid #fff;border-radius:14px;padding:14px 16px;font-size:17px;line-height:1.45;min-height:58px}.bar{height:8px;border-radius:4px;background:rgba(255,255,255,.3);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--stale)}
+@media(max-width:820px){.try .g{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="try" id="try"><div class="wrap"><h2>Do not take the numbers on trust</h2><div class="g">
+<div><h3>Recompute this map here</h3><p>The full EPANET 2.2 engine is inside this page. Press the button. For the network, people and closures now on the map, your own device simulates ten days of flow and opens a hydrant at every lived-in block.</p><button type="button" id="chk">Run EPANET now</button><div class="out" id="chko" aria-live="polite">Nothing has been run yet.</div></div>
+<div><h3>Bring your own town</h3><p>Many water utilities have a model of their network that can be saved as an EPANET .inp file. Open one and Smallwater searches it on this device. Nothing is uploaded.</p><label class="file"><input type="file" id="inp" accept=".inp,.txt">Open an .inp file</label><div class="out" id="own" aria-live="polite">Up to about 1,500 pipes works well in a browser.</div><div class="bar" hidden id="ownbar"><i></i></div></div>
+</div></div></section>
+
+<style>
+.gap .top{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px 60px;margin-bottom:34px}.gap .top p{font-size:19px}.bars{display:grid;gap:7px}.bars div{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr);gap:16px;align-items:center;font-size:16px}.bars span{line-height:1.25}.bars u{display:flex;align-items:center;gap:10px;text-decoration:none;font-weight:700;font-variant-numeric:tabular-nums}.bars u::before{content:"";height:24px;border-radius:0 4px 4px 0;background:var(--blue);width:calc((100% - 76px)*var(--w));min-width:2px}.bars .me{font-weight:800}.bars .me u{color:var(--hot)}.bars .me u::before{background:var(--hot);min-width:4px}
+@media(max-width:860px){.gap .top{grid-template-columns:minmax(0,1fr)}}@media(max-width:560px){.bars div{grid-template-columns:minmax(0,1fr);gap:0}.bars u::before{height:16px}}
+</style>
+<section class="gap"><div class="wrap"><div class="top"><h2>Everyone detects and predicts. Almost no one lets go.</h2><p id="gapp"></p></div><div class="bars" id="bars"></div></div></section>
+
+<style>
+.end{background:var(--soft)}.end .g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px 60px}.end ul,.end ol{margin:14px 0 0;padding-left:1.2em;display:grid;gap:10px}.end li{line-height:1.45}.end ol{font-size:16px}@media(max-width:820px){.end .g{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="end"><div class="wrap g"><div><h2>What it cannot tell you</h2><ul>
+<li>These are published research models of working systems, with names removed. A utility must run its own file.</li>
+<li>Who leaves is random here. Real addresses would change which pipes can rest.</li>
+<li>It measures water age, pressure and fire flow. It does not model chlorine or temperature.</li>
+<li>The pumps in these files run at constant power. In Kentucky 4 and 5, half empty, the simulated pressure climbs far above 150 psi for some hours a day, with or without the plan. A real pump would be switched off.</li>
+<li>The files do not list valves. Each closure assumes a valve at both ends, so the pipe can be shut and drained.</li>
+<li>Fire flow is checked where people live, one hydrant at a time, at one moment, with tanks at the level the file starts from. An empty building on a resting pipe would need water from the next live hydrant.</li>
+<li>A ring is also a backup. With pipes resting, a break cuts off more people than before until it is repaired. The first promise limits that, and the numbers are on this page.</li>
+<li>It does not check water hammer while valves close, or rust stirred up when water changes direction. Crews close valves slowly and flush.</li>
+<li>The files measure tank levels from the ground. I count the working band and a tenth of the depth below it, because the bands have round sizes such as half a million gallons. With the whole column counted as water, Kentucky 6 goes from 233 to 126 hours instead of 74 to 45, and no town gets older water.</li>
+<li>Water age is worked out in 15-minute steps. Kentucky 5 and 7 use one-minute steps, because the longer step overstates their averages by up to 12 and 4%. Your own file runs with 15-minute steps to stay fast.</li>
+<li>An engineer still has to test on site before any valve is turned. A resting pipe can be woken, but it must be flushed and disinfected first.</li></ul></div>
+<div><h2>Sources and tools</h2><ol>
+<li id="s1">Sutradhar, Spearing and Derrible, <a href="https://doi.org/10.1038/s44284-023-00011-7">Depopulation and associated challenges for US cities by 2100</a>, Nature Cities, 2024.</li>
+<li id="s0">Government of South Korea, policy briefing on the new list of <a href="https://www.korea.kr/news/policyNewsView.do?newsId=148973138">areas losing population</a>, October 2026, in Korean.</li>
+<li id="s2">US EPA, <a href="https://www.epa.gov/system/files/documents/2022-04/ds-toolbox-fact-sheets_water-age-mgt_final-508_revised.pdf">Protecting Water Quality Through Water Age Management</a>, 2022.</li>
+<li id="s3">US EPA and AWWA, <a href="https://www.epa.gov/sites/production/files/2015-09/documents/2007_05_18_disinfection_tcr_whitepaper_tcr_waterdistribution.pdf">Effects of Water Age on Distribution System Water Quality</a>, 2002.</li>
+<li id="s4"><a href="https://doi.org/10.1371/journal.pwat.0000277">Assessing the impact of rightsizing drinking water infrastructure system in Flint, Michigan</a>, PLOS Water, 2025.</li>
+<li id="s5">Kentucky Administrative Regulations, <a href="https://apps.legislature.ky.gov/law/kar/titles/807/005/066/">807 KAR 5:066, Water</a>. 30 to 150 psi at the customer's pipe.</li>
+<li id="s6">Nevada Administrative Code, <a href="https://regulations.justia.com/states/nevada/chapter-445a/public-water-systems/design-construction-operation-and-maintenance/section-445a-6711">445A.6711</a>. One state's rule for fire flow: 20 psi at every connection while it runs.</li>
+<li>Jolly, Lothes, Bryson and Ormsbee, <a href="https://doi.org/10.1061/(asce)wr.1943-5452.0000352">Research Database of Water Distribution System Models</a>, 2014. Files from the KIOS EPANET-Benchmarks collection. L-Town by KIOS for BattLeDIM 2020.</li>
+<li>EPANET 2.2 by US EPA and Open Water Analytics, compiled for the browser by epanet-js (MIT). WNTR for cross-checks. Overpass typeface.</li>
+<li>Claude by Anthropic helped write the code and text. Every water number on this page comes from EPANET runs.</li></ol></div></div></section>
+<script type="application/json" id="data">/*DATA*/</script>
+<script type="text/plain" id="worker">/*WORKER*/</script>
+<script>/*APP*/</script>
+</body></html>
