@@ -1,7 +1,7 @@
 """Checks a stored plan with the EPA's own build of EPANET 2.2, which ships with the Python package WNTR.
 
 It shares no code with src/. It reads a network file and the list of closures, and measures again:
-who is still joined to a source, lowest and highest everyday pressure, and what a hydrant can draw at every lived-in block.
+who is still joined to a source, lowest and highest everyday pressure, and what a hydrant can draw for two hours at every lived-in block.
 
     pip install wntr
     python tools/native.py                # all nine towns, half of the blocks empty
@@ -15,7 +15,9 @@ from wntr.epanet.toolkit import ENepanet
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 GPM = [448.831, 1, 694.444, 832.67, 226.286, 15.8503, 0.264172, 183.454, 4.40287, 0.183453, 15850.3]
-NORMAL, HIGH, FIRE, NEED = 30.0, 150.0, 20.0, 500.0  # psi, psi, psi, gallons a minute
+NORMAL, HIGH, FIRE = 30.0, 150.0, 20.0  # psi
+NEED = (500.0, 250.0)  # gallons a minute for two hours: 500 where possible, else 250
+ABLE, NEAR = 18.0, 0.2  # psi: a block with 18 left counts as able, and then keeps 20, or what it had if that was less, to within 0.2 (14 cm of water)
 
 
 class Net:
@@ -34,7 +36,11 @@ class Net:
         self.junctions = [i for i in range(1, self.N + 1) if self.kind(i) == 0]
         self.homes = [i for i in self.junctions if self.base(i) * self.gpm > 1e-3]
         self.factors = [[self.value("getpatternvalue", k, t) for t in range(1, self.length(k) + 1)] for k in range(1, patterns + 1)]
-        self.busiest = self.busiest_period()
+        period = c_long()
+        self.call("gettimeparam", 3, byref(period))
+        self.busiest = self.busiest_period() * period.value  # seconds after midnight
+        self.pumps = [l for l in range(1, self.L + 1) if self.integer("getlinktype", l) == 2]
+        self.tanks = [i for i in range(1, self.N + 1) if self.kind(i) == 2]
         for i in empty:
             for d in range(1, self.demands(i) + 1):
                 self.call("setbasedemand", i, d, c_double(0))
@@ -79,13 +85,15 @@ class Net:
         return max(range(max([1] + [len(f) for f in self.factors])), key=lambda t: round(total(t), 6))
 
     def everyday(self, blocks, days=10, window=6):
-        """Lowest and highest hourly pressure at each block over the last days of a run, repeated until every tank starts and ends at the same level."""
-        tanks = [i for i in range(1, self.N + 1) if self.kind(i) == 2]
+        """Lowest and highest hourly pressure at each block over the last days of a run, repeated until every tank starts and ends at the same level.
+        Also keeps, for the busiest hour of those days, the lowest level of each tank and which pumps run."""
+        tanks = self.tanks
         for k, v in ((0, days * 86400), (1, 3600), (5, 3600), (6, 0)):
             self.call("settimeparam", k, c_long(v))
         for _ in range(5):
             start = [self.value("getnodevalue", k, 8) for k in tanks]
             low, top, t, step = dict.fromkeys(blocks, 1e9), dict.fromkeys(blocks, 0), c_long(), c_long(1)
+            self.worst = None
             self.call("openH"), self.call("initH", 0)
             while step.value > 0:
                 self.call("runH", byref(t))
@@ -94,6 +102,9 @@ class Net:
                         p = self.pressure(i)
                         low[i], top[i] = min(low[i], p), max(top[i], p)
                 end = [self.value("getnodevalue", k, 10) - self.value("getnodevalue", k, 0) for k in tanks]
+                if t.value >= (days - window) * 86400 and t.value % 86400 == self.busiest % 86400:
+                    least = [min(a, b) for a, b in zip(end, self.worst[0])] if self.worst else end
+                    self.worst = least, [self.value("getlinkvalue", l, 11) for l in self.pumps], t.value
                 self.call("nextH", byref(step))
             self.call("closeH")
             if all(abs(a - b) < 0.1 for a, b in zip(start, end)):
@@ -103,26 +114,61 @@ class Net:
                 self.call("setnodevalue", k, 8, c_double(min(brim - 0.001, max(bottom + 0.001, v))))
         return low, top
 
-    def hydrants(self, blocks):
-        """Draws 500 gallons a minute at one block after another. Returns the lowest pressure left at any lived-in block, and the water drawn."""
-        for k, f in enumerate(self.factors, 1):
-            self.call("setpatternvalue", k, 1, c_double(f[self.busiest % len(f)]))
-        self.call("settimeparam", 0, c_long(0))
+    def ready_for_fire(self, blocks):
+        """Two hours from the busiest hour on. Tanks start at the lowest level they had at that hour, and pumps that a tank level switches are off.
+        Call after everyday()."""
+        levels, running, moment = self.worst
+        for k, v in ((4, self.busiest), (0, 7200), (1, 600)):
+            self.call("settimeparam", k, c_long(v))
+        for k, v in zip(self.tanks, levels):
+            bottom, brim = (self.value("getnodevalue", k, j) for j in (20, 21))
+            self.call("setnodevalue", k, 8, c_double(brim if v > brim - 0.01 else max(bottom + 0.001, v)))
+        for l, v in zip(self.pumps, running):
+            self.call("setlinkvalue", l, 4, c_double(v))
+        kind, link, setting, node, at = c_int(), c_int(), c_double(), c_int(), c_double()
+        for c in range(1, self.count(5) + 1):  # clock controls of the file: moved to the two hours of the fire (EPANET example 3 has a daily timetable)
+            self.call("getcontrol", c, byref(kind), byref(link), byref(setting), byref(node), byref(at))
+            if kind.value == 1:  # what the control does once the tank is full: a pump goes off, a bypass opens
+                self.call("setlinkvalue", link.value, 4, c_double(1 if setting.value > 0 else 0))
+            if kind.value == 2:
+                self.call("setcontrol", c, 2, link, setting, 0, c_double((at.value - moment) % 86400))
         self.call("setoption", 1, c_double(1e-4))  # solve the flows finely: L-Town's file accepts errors of several psi
-        slot, t, left, drawn = {}, c_long(), {}, {}
+        self.slot = {}
         self.call("addpattern", b"hydrant500")  # a new pattern is a constant 1
         for i in blocks:  # an entry of its own, so that no pattern scales the hydrant
             self.call("adddemand", i, c_double(0), b"hydrant500", b"")
-            slot[i] = self.demands(i)
-        self.call("openH"), self.call("initH", 0), self.call("runH", byref(t))
-        before = {i: self.value("getnodevalue", i, 9) * self.gpm for i in blocks}
+            self.slot[i] = self.demands(i)
+        self.call("openH")
+        calm = self.two_hours(blocks)[0]
+        self.calm = [i for i in blocks if calm[i] >= FIRE]
+
+    def two_hours(self, blocks, hydrant=None):
+        """Lowest pressure at each block in the two hours, and the least water drawn at the hydrant."""
+        low, drawn, t, step = dict.fromkeys(blocks, 1e9), 1e9, c_long(), c_long(1)
+        self.call("initH", 0)
+        while step.value > 0:
+            self.call("runH", byref(t))
+            for i in blocks:
+                low[i] = min(low[i], self.pressure(i))
+            if hydrant:
+                own = sum(self.value("getbasedemand", hydrant, d) * self.factor(hydrant, d, t.value) for d in range(1, self.slot[hydrant]))
+                drawn = min(drawn, (self.value("getnodevalue", hydrant, 9) - own) * self.gpm)
+            self.call("nextH", byref(step))
+        return low, drawn
+
+    def factor(self, i, d, t):
+        k, period = self.integer("getdemandpattern", i, d), c_long()
+        self.call("gettimeparam", 3, byref(period))
+        return self.factors[k - 1][((t + self.busiest) // period.value) % len(self.factors[k - 1])] if k else 1
+
+    def hydrants(self, blocks, need):
+        """Opens one hydrant after another for two hours. Returns the lowest pressure left there and at every block that has 20 psi without the fire."""
+        left, drawn = {}, {}
         for i in blocks:
-            self.call("setbasedemand", i, slot[i], c_double(NEED / self.gpm))
-            self.call("initH", 0), self.call("runH", byref(t))
-            left[i] = min(self.pressure(j) for j in blocks)
-            drawn[i] = self.value("getnodevalue", i, 9) * self.gpm - before[i]
-            self.call("setbasedemand", i, slot[i], c_double(0))
-        self.call("closeH")
+            self.call("setbasedemand", i, self.slot[i], c_double(need / self.gpm))
+            low, drawn[i] = self.two_hours(sorted({*self.calm, i}), i)
+            left[i] = min(low.values())
+            self.call("setbasedemand", i, self.slot[i], c_double(0))
         return left, drawn
 
     def joined(self, blocks):
@@ -149,21 +195,26 @@ def main(name, left):
     gone = int(len(order) * (1 - level["left"]) + 0.5)
     empty, blocks = order[:gone], order[gone:]
     print(f"{name}, {level['left']:.0%} of the blocks lived in: {len(blocks)} blocks, {level['rest']['rest']:.0%} of the pipe resting")
-    make = lambda plan: Net(name, empty, plan)
-    plan = level["groups"]
-    joined = len(make(plan).joined(blocks))
-    (was, was_top), (now, now_top) = make([]).everyday(blocks), make(plan).everyday(blocks)
-    owed = {i: NORMAL if p >= NORMAL else FIRE if p >= FIRE else p - 1 for i, p in was.items()}
-    weak = [i for i in blocks if now[i] < owed[i] - 0.05]
-    high = [i for i in blocks if now_top[i] > max(HIGH, was_top[i] + max(1, 0.01 * was_top[i])) + 0.05]
-    (a, _), (b, drawn) = make([]).hydrants(blocks), make(plan).hydrants(blocks)
-    had = [i for i in blocks if a[i] >= FIRE]
-    lost = [i for i in had if b[i] < FIRE]
+    was, now = Net(name, empty, []), Net(name, empty, level["groups"])
+    joined = len(now.joined(blocks))
+    (low0, top0), (low, top) = was.everyday(blocks), now.everyday(blocks)
+    owed = {i: NORMAL if p >= NORMAL else FIRE if p >= FIRE else p - 1 for i, p in low0.items()}
+    weak = [i for i in blocks if low[i] < owed[i] - 0.05]
+    high = [i for i in blocks if top[i] > max(HIGH, top0[i] + max(1, 0.01 * top0[i])) + 0.05]
     print(f"  joined to a source: {joined} of {len(blocks)}")
-    print(f"  lowest everyday pressure: {min(was.values()):.1f} psi with every pipe open, {min(now.values()):.1f} with pipes resting. Below what they are owed: {len(weak)}")
-    print(f"  highest everyday pressure: {max(was_top.values()):.1f} psi with every pipe open, {max(now_top.values()):.1f} with pipes resting. Pushed above {HIGH:.0f}, or higher than before: {len(high)}")
-    print(f"  water really drawn at the hydrants: {min(drawn.values()):.1f} to {max(drawn.values()):.1f} gallons a minute")
-    print(f"  fire flow possible before: {len(had)} blocks. Lost: {len(lost)}")
+    print(f"  lowest everyday pressure: {min(low0.values()):.1f} psi with every pipe open, {min(low.values()):.1f} with pipes resting. Below what they are owed: {len(weak)}")
+    print(f"  highest everyday pressure: {max(top0.values()):.1f} psi with every pipe open, {max(top.values()):.1f} with pipes resting. Pushed above {HIGH:.0f}, or higher than before: {len(high)}")
+    was.ready_for_fire(blocks), now.ready_for_fire(blocks)
+    rest, lost = blocks, 0
+    for need in NEED:
+        before, _ = was.hydrants(rest, need)
+        had = [i for i in rest if before[i] >= ABLE]
+        rest = [i for i in rest if before[i] < ABLE]
+        after, drawn = now.hydrants(had, need)
+        gone = [i for i in had if after[i] < min(FIRE, before[i]) - NEAR]
+        lost += len(gone)
+        if had:
+            print(f"  {need:.0f} gallons a minute for two hours: possible before at {len(had)} blocks, lost at {len(gone)}. Lowest pressure left {min(after.values()):.1f} psi, water really drawn {min(drawn.values()):.1f} to {max(drawn.values()):.1f}")
     return joined == len(blocks) and not weak and not high and not lost
 
 

@@ -1,6 +1,6 @@
 // Shared by the command line tools: engine, files and small helpers.
 import fs from 'fs';
-import { Town, rng, FIRE } from '../src/core.mjs';
+import { Town, rng } from '../src/core.mjs';
 
 export const ROOT = new URL('../', import.meta.url).pathname;
 export const NAMES = ['ky2', 'ky4', 'ky5', 'ky6', 'ky7', 'ky8', 'L-TOWN', 'KL', 'Net3'];
@@ -44,15 +44,17 @@ export function put(T, order, left, groups = []) {
   return closed;
 }
 
-/** What a plan is judged against: the same people with every pipe open. */
+/** What a plan is judged against: the same people with every pipe open. `can` holds what a fire crew can draw at each block for two hours. */
 export function baseline(T, order, left) {
   put(T, order, left);
-  const o = T.owe(T.run(true, 4)),
-    occ = T.homes.filter((i) => !T.vac[i]),
-    F = T.fire(occ);
+  const o = T.owe(T.run(true, 4));
+  T.hot();
   T.most = T.backup();
-  return { ...o, fire: occ.filter((i) => F[i] >= FIRE) };
+  return { ...o, can: T.able() };
 }
+
+/** How many blocks can supply 500 and how many only 250 gallons a minute. */
+export const count = (can) => [500, 250].map((q) => Object.values(can).filter((z) => z[0] === q).length);
 
 /** Which of the six promises the state now in T breaks. `r` is its run. Tank ages may differ by 8% between runs that start differently. */
 export function broken(T, base, r, groups, slack = 1.08) {
@@ -62,8 +64,8 @@ export function broken(T, base, r, groups, slack = 1.08) {
   if (!T.served(T.closed)) out.push('someone is cut off, or one break would cut off too many');
   if (r.weak) out.push(`low pressure at ${r.weak} blocks`);
   if (r.high) out.push(`high pressure at ${r.high} blocks`);
-  const F = T.fire(base.fire),
-    lost = base.fire.filter((i) => F[i] < FIRE).length;
+  T.hot();
+  const lost = T.shorn(base.can).length;
   if (lost) out.push(`fire flow at ${lost} blocks`);
   if (T.tanks.length && T.hoursStored(rest, low) < T.h0 - 1e-6) out.push('reserve hours');
   if (r.home > base.r.home + 0.05 || r.o72 > base.r.o72 + 0.002) out.push('water age');

@@ -472,9 +472,11 @@
         use = P ? resting(L) : new Set(),
         tk = (q.tk || []).filter((v, j) => !use.has(n.tanks[j])),
         li = [['Lowest pressure, needs 30', `${Math.round(q.pmin)} psi`]],
-        fire = P ? `${L.fire0 - L.lost} of ${L.fire0}` : L ? L.fire0 : n.fire,
+        had = L ? L.fire0 + L.fire1 : n.fire + n.fire1,
+        fire = P ? `${had - L.lost} of ${had}` : had,
         cut = P ? L.cut : L ? L.cut0 : n.cut;
-      if (fire !== undefined) li.push(['Blocks with fire flow', fire]);
+      if (L || n.fire !== undefined)
+        li.push([L && L.once ? 'Blocks with fire flow for one moment' : 'Blocks with fire flow for two hours', fire]);
       if (cut !== undefined) li.push(['Cut off if one pipe breaks', cut ? `up to ${cut}` : 0]);
       if (n.h0)
         li.push([
@@ -656,7 +658,7 @@
       .sort((p, q) => p[0] - q[0]);
     $('listp').textContent = !rows.length
       ? `${n.name} with ${L.left}% of its blocks lived in: no closure kept all six promises, so there is nothing to close.`
-      : `${n.name} with ${L.left}% of its blocks lived in: ${rows.length} steps, ${Math.round(km / 1000)} km. ${L.safe ? 'A crew can stop after any step. I simulated the town after each one, with dead ends taken together because they carry no flow, and all six promises held every time. ' : 'The finished plan keeps all six promises. The steps on the way have not been tested one by one. '}${rows.length > 12 ? 'These are the twelve longest.' : ''}`;
+      : `${n.name} with ${L.left}% of its blocks lived in: ${rows.length} steps, ${Math.round(km / 1000)} km. ${L.safe ? 'A crew can stop after any step. I simulated the town after each one, with dead ends taken together because they carry no flow, and all six promises held every time. ' : L.once ? 'At this stage fire flow was tested for one moment, not for two hours. The steps on the way have not been tested one by one. ' : 'The finished plan keeps all six promises. The steps on the way have not been tested one by one. '}${rows.length > 12 ? 'These are the twelve longest.' : ''}`;
     $('plates').innerHTML = show
       .map(
         (r) =>
@@ -686,8 +688,8 @@
     yes = at.filter((z) => z.L.r.rest > 0.005),
     no = at.filter((z) => z.L.r.rest <= 0.005),
     gain = yes.map((z) => 1 - z.L.r.home / z.L.n.home),
-    big = gain.filter((v) => v >= 0.1),
-    flat = yes.filter((z, i) => gain[i] < 0.1).map((z) => z.n.name),
+    big = gain.filter((v) => v >= 0.095),
+    flat = yes.filter((z, i) => gain[i] < 0.095).map((z) => z.n.name),
     and = (v) => (v.length > 1 ? `${v.slice(0, -1).join(', ')} and ${v[v.length - 1]}` : v[0]);
   $('nineh').textContent =
     `Half empty, ${no.length ? '' : 'all '}${WORD[yes.length]}${no.length ? ' of ' + WORD[at.length] : ''} networks can rest ${Math.min(...yes.map((z) => pct(z.L.r.rest)))} to ${Math.max(...yes.map((z) => pct(z.L.r.rest)))}% of their pipe`;
@@ -773,7 +775,7 @@
       L = lvl();
     busy = true;
     $('chk').disabled = true;
-    $('chko').textContent = 'Simulating ten days of flow…';
+    $('chko').textContent = 'Simulating ten days of flow, then a hydrant at every block…';
     S.prog = 1;
     try {
       worker().postMessage(await job('check', n, L, S.rest));
@@ -804,6 +806,10 @@
     if (d.cmd === 'progress') {
       $('ownbar').firstElementChild.style.width = Math.min(100, (d.n / d.of) * 100) + '%';
       $('own').textContent = `${d.n} simulations. ${pct(d.rest)}% resting, water age ${hr(d.home)} hours.`;
+      return;
+    }
+    if (d.cmd === 'hydrant') {
+      $('chko').textContent = `Ten days of flow are done. ${d.n} hydrants opened for two hours so far…`;
       return;
     }
     busy = false;
@@ -911,6 +917,7 @@
         hours: d.hours,
         hn: d.hn,
         fire0: d.fire0,
+        fire1: d.fire1,
         lost: d.lost,
         cut: d.cut,
         cut0: d.cut0,

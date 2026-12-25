@@ -6,7 +6,10 @@ const CAP = 1440;
 export const NORMAL = 30, // psi in everyday use: the least Kentucky allows at a customer's pipe (807 KAR 5:066)
   HIGH = 150, // psi, the most Kentucky allows there
   FIRE = 20, // psi while a hydrant is open, and the least anyone may be left with
-  SPARE = 0.03; // psi kept in hand by the search, so that another build of the engine gives the same verdict
+  NEED = [500, 250], // gallons a minute for two hours: 500 wherever that is possible, else Kentucky's 250 (807 KAR 5:066)
+  ABLE = 18, // psi: from here on a block counts as able with every pipe open. It then has to keep 20 psi, or what it had if that was less
+  NEAR = 0.2, // psi: how exactly that is meant. It is 14 cm of water, the last digit of a model like this. The search uses half of it, so that another build of the engine agrees
+  STEP = 600; // seconds: the time step of the fire test. With half an hour the lowest pressure can be missed by 0.4 psi
 export function rng(a) {
   return () => {
     a |= 0;
@@ -124,6 +127,7 @@ export class Town {
           ar * (mn - z),
           q,
         ); /* 2.2 needs an explicit minimum volume here */
+        e.snv(t, 0, el + z); // EPANET 2.2 reads the height above as feet, even in a metric file
         if (c > 100) this.tankWarn = c;
         else this.td[t] = { el: el + z, lv: lv - z, mn: mn - z, mx: mx - z, d, ar };
       } else if (!cv) this.td[t] = { el, lv, mn, mx, d, ar };
@@ -154,10 +158,8 @@ export class Town {
     this.closed = new Uint8Array(L + 1);
     this.f = bind(M);
     this.f.open(inp);
-    this.f.time(0, 0);
     this.hydrants();
     this.f.openH();
-    this.f0 = Object.fromEntries(this.tanks.map((t) => [t, [this.f.nv(t, 0), this.f.nv(t, 8)]]));
     this.evals = 0;
   }
   // EPANET obeys "AT TIME 25" once. If the file's timetable is shorter than the run, repeat it.
@@ -167,6 +169,7 @@ export class Town {
     M._EN_gettimeparam(e.P, 0, g[0]);
     const span = M.getValue(g[0], 'i32');
     if (span < 86400) return;
+    this.span = span;
     for (let c = 1, n = e.count(5); c <= n; c++) {
       if (M._EN_getcontrol(e.P, c, ...g) || M.getValue(g[0], 'i32') !== 2) continue;
       const link = M.getValue(g[1], 'i32'),
@@ -175,15 +178,17 @@ export class Town {
       for (let t = at + span; t < this.h; t += span) M._EN_addcontrol(e.P, 2, link, set, 0, t, g[0]);
     }
   }
-  // Fire flow is tested at the busiest hour of the file's own demand patterns. The hydrant gets a demand entry and a constant pattern of its own.
-  // Added to the homes' demand it would be scaled by the hour: 500 gallons a minute become 165 at midnight in the Kentucky files.
-  // Without a pattern, EPANET 2.3 would apply the file's default pattern to it.
+  // Fire flow is tested in a second copy of the town that runs for two hours from the busiest hour of the file's own demand patterns on.
+  // The hydrant gets a demand entry and a constant pattern of its own. Added to the homes' demand it would be scaled by the hour: 500 gallons a
+  // minute become 165 at midnight in the Kentucky files. Without a pattern, EPANET 2.3 would apply the file's default pattern to it.
   hydrants() {
     const M = this.M,
       P = this.f.P,
       p = M._malloc(8),
+      g = [1, 2, 3, 4, 5].map(() => M._malloc(8)),
       F = [[1]],
-      use = new Map();
+      use = new Map(),
+      time = (k) => (M._EN_gettimeparam(P, k, p), M.getValue(p, 'i32'));
     for (let k = 1; k <= this.f.count(3); k++) {
       M._EN_getpatternlen(P, k, p);
       F.push(
@@ -200,17 +205,22 @@ export class Town {
         const k = M.getValue(p, 'i32') || usual;
         use.set(k, (use.get(k) || 0) + d);
       });
-    let top = -1;
-    this.busy = 0;
+    let top = -1,
+      busy = 0;
     for (let t = 0; t < Math.max(...F.map((f) => f.length)); t++) {
       let s = 0;
       for (const [k, d] of use) s += d * F[k][t % F[k].length];
       if (s > top * (1 + 1e-9)) {
         top = s;
-        this.busy = t;
+        busy = t;
       }
     }
-    for (let k = 1; k < F.length; k++) M._EN_setpatternvalue(P, k, 1, F[k][this.busy % F[k].length]);
+    this.busy = busy * time(3); // seconds into the patterns
+    this.pat0 = time(4);
+    this.clock0 = time(10); // time of day at which the file's run starts
+    this.f.time(0, 7200);
+    this.f.time(1, STEP);
+    this.f.time(4, this.busy);
     M._EN_getoption(P, 4, p);
     this.dmult = M.getValue(p, 'double') || 1;
     // L-Town's file accepts a rough solution of the flows. With a hydrant open that can be several psi off, so the fire test always solves finely.
@@ -224,6 +234,76 @@ export class Town {
       M._EN_adddemand(P, i, 0, steady, none);
       M._EN_getnumdemands(P, i, p);
       this.slot[i] = M.getValue(p, 'i32');
+    }
+    this.pumps = [];
+    for (let l = 1; l <= this.L; l++)
+      if (this.lt[l] === 2 || (this.lt[l] === 1 && this.steered.has(l))) this.pumps.push(l);
+    this.speed = new Map(this.pumps.filter((l) => this.lt[l] === 2).map((l) => [l, this.f.lv(l, 5)]));
+    this.f0 = Object.fromEntries(
+      this.tanks.map((t) => [t, { el: this.f.nv(t, 0), lo: this.f.nv(t, 20), hi: this.f.nv(t, 21) }]),
+    );
+    // Links that a tank level switches, and where they stand after the tank has filled: a pump is off then
+    this.filled = new Map();
+    for (let c = 1, n = this.f.count(5); c <= n; c++) {
+      if (M._EN_getcontrol(P, c, ...g) || M.getValue(g[0], 'i32') !== 1) continue;
+      this.filled.set(M.getValue(g[1], 'i32'), M.getValue(g[2], 'double') > 0 ? 1 : 0);
+    }
+    // Controls that act at a time of the run ("AT TIME 25") or of the day have to be moved to the two hours of the fire. Rules are left alone.
+    this.timed = [];
+    for (let c = 1, n = this.f.count(5); c <= n; c++) {
+      if (M._EN_getcontrol(P, c, ...g) || M.getValue(g[0], 'i32') < 2) continue;
+      const daily = M.getValue(g[0], 'i32') === 3;
+      this.timed.push([c, daily, M.getValue(g[1], 'i32'), M.getValue(g[2], 'double'), M.getValue(g[4], 'double')]);
+    }
+  }
+  // Sets the start of the fire test: the busiest hour of the settled everyday run, every tank as low as it gets at that hour on any of the last six
+  // days, and pumps that a tank level switches are off. Call it after run(true) for the same closures.
+  hot() {
+    const e = this.e,
+      f = this.f,
+      M = this.M,
+      day = 86400;
+    this.tanks.forEach((t, j) => this.level(t, this.start.lv[j]));
+    let best = null;
+    try {
+      e.openH();
+      e.initH(0);
+      for (;;) {
+        const t = e.runH();
+        if (t >= this.h - this.last && (t + this.pat0) % day === this.busy % day) {
+          const head = this.tanks.map((x) => e.nv(x, 10));
+          best = {
+            t,
+            head: best ? best.head.map((h, j) => Math.min(h, head[j])) : head,
+            on: this.pumps.map((l) => (this.filled.has(l) ? this.filled.get(l) : e.lv(l, 11) > 0 ? 1 : 0)),
+          };
+        }
+        if (e.nextH() <= 0) break;
+      }
+    } catch (x) {
+      best = null;
+    }
+    e.closeH();
+    this.ready = !!best;
+    if (!best) return; // a town that cannot run every day has no fire flow either
+    this.tanks.forEach((t, j) => {
+      const { el, lo, hi } = this.f0[t],
+        d = this.td[t],
+        top = d && this.trim.has(t) ? d.el + d.mn + (d.mx - d.mn) / 2 - el : hi;
+      f.snv(t, 8, lo + 1e-3); // EPANET refuses a highest level below the present one
+      f.snv(t, 21, top);
+      const lv = best.head[j] - el; // a tank that is full then starts full: a hair below the brim it would draw water for a second and spoil the test
+      f.snv(t, 8, lv > top - (this.si ? 0.003 : 0.01) ? top : Math.max(lo + 1e-3, lv));
+    });
+    this.pumps.forEach((l, j) => {
+      f.slv(l, 4, best.on[j]);
+      if (best.on[j] && this.speed.get(l) > 0 && this.speed.get(l) !== 1) f.slv(l, 5, this.speed.get(l));
+    });
+    for (const [c, daily, link, set, at] of this.timed) {
+      // the next time after the fire has started; the timetable of the file repeats
+      const w = daily ? at - ((this.clock0 + best.t) % day) : at - (this.span ? best.t % this.span : best.t),
+        turn = daily ? day : this.span || 0;
+      M._EN_setcontrol(f.P, c, 2, link, set, 0, w >= 0 ? w : w + turn > 0 ? w + turn : 1e9);
     }
   }
   setVac(set) {
@@ -249,7 +329,6 @@ export class Town {
         }
       }
   }
-  // Fire flow is always tested with tanks at the level the file starts from, or lower if the tank is now filled lower.
   // Fill a tank only to the middle of its band (what an altitude valve does)
   setTrim(set) {
     for (const t of this.tanks) {
@@ -260,12 +339,7 @@ export class Town {
       this.M.setValue(q, 0, 'i8');
       const lv = Math.min(d.lv, mx - (mx - d.mn) * 0.1);
       this.M._EN_settankdata(this.e.P, t, d.el, lv, d.mn, mx, d.d, Math.max(d.ar * d.mn, 1e-3), q);
-      this.M._EN_setnodevalue(
-        this.f.P,
-        t,
-        8,
-        set.has(t) ? Math.min(this.f0[t][1], d.el - this.f0[t][0] + lv) : this.f0[t][1],
-      );
+      this.e.snv(t, 0, d.el);
     }
     this.trim = new Set(set);
   }
@@ -489,34 +563,74 @@ export class Town {
     this.roof = o.px.map((v) => Math.max(HIGH, v * this.psi + Math.max(1, 0.01 * v * this.psi)));
     return o;
   }
-  // Opens one hydrant at a time. Returns the lowest pressure left at the hydrant or at any other lived-in block that has 20 psi without the fire.
-  // With `least`, a function of the block, it stops at the first hydrant that leaves less than that.
-  fire(js, need = 500, least = null) {
+  // Opens one hydrant at a time for two hours. Returns the lowest pressure in that time at the hydrant or at any other lived-in block that keeps
+  // 20 psi without the fire. Tanks, pumps and clock are those that hot() has set. With `least`, a function of the block, it stops at the first
+  // hydrant that leaves less than that.
+  fire(js, need = NEED[0], least = null) {
     const f = this.f,
       M = this.M,
-      o = {};
-    try {
+      o = {},
+      none = () => Object.fromEntries(js.map((i) => [i, -999]));
+    if (!this.ready) return none();
+    const two = (watch, stop = -1e9) => {
+      const low = new Float64Array(watch.length).fill(1e9);
       f.initH(0);
-      f.runH();
+      for (;;) {
+        f.runH();
+        let short = false;
+        watch.forEach((i, j) => {
+          const p = f.nv(i, 11) * this.psi;
+          if (p < low[j]) low[j] = p;
+          if (p < stop) short = true;
+        });
+        if (short || f.nextH() <= 0) return low;
+      }
+    };
+    let calm;
+    try {
+      const occ = this.homes.filter((i) => !this.vac[i]),
+        q = two(occ);
+      calm = occ.filter((_, j) => q[j] >= FIRE);
     } catch (x) {
-      return Object.fromEntries(js.map((i) => [i, -999]));
+      return none();
     }
-    const calm = this.homes.filter((i) => !this.vac[i] && f.nv(i, 11) * this.psi >= FIRE);
+    const safe = new Set(calm);
     for (const i of js) {
       M._EN_setbasedemand(f.P, i, this.slot[i], need / this.gpm / this.dmult);
-      f.initH(0);
       let p = -999;
       try {
-        f.runH();
-        p = f.nv(i, 11);
-        for (const j of calm) p = Math.min(p, f.nv(j, 11));
-        p *= this.psi;
+        p = Math.min(...two(safe.has(i) ? calm : [...calm, i], least ? least(i) : undefined));
       } catch (x) {}
       M._EN_setbasedemand(f.P, i, this.slot[i], 0);
       o[i] = p;
+      if (this.tick) this.tick();
       if (least && p < least(i)) break;
     }
     return o;
+  }
+  // What a fire crew can draw at each lived-in block for two hours: {block: [gallons a minute, lowest pressure left]}, for blocks with 500 or 250.
+  // Blocks between 18 and 20 psi are near the line, and they are protected too: a plan may not make them worse.
+  able() {
+    const o = {};
+    let left = this.homes.filter((i) => !this.vac[i]);
+    for (const q of NEED) {
+      const F = this.fire(left, q);
+      for (const i of left) if (F[i] >= ABLE) o[i] = [q, F[i]];
+      left = left.filter((i) => !o[i]);
+    }
+    return o;
+  }
+  // The blocks that can no longer draw what able() found for them
+  shorn(can, least = (i) => Math.min(FIRE, can[i][1]) - NEAR) {
+    const out = [];
+    for (const q of NEED) {
+      const js = Object.keys(can)
+          .map(Number)
+          .filter((i) => can[i][0] === q),
+        F = js.length ? this.fire(js, q) : {};
+      for (const i of js) if (F[i] < least(i)) out.push([i, F[i]]);
+    }
+    return out.sort((a, b) => a[1] - b[1]).map((z) => z[0]);
   }
   adj(c) {
     const g = Array.from({ length: this.N + 1 }, () => []);
@@ -572,7 +686,7 @@ export class Town {
     return this.homes.every((i) => this.vac[i] || seen[i]);
   }
   // Which pipes carry the hydrants' water? Share of the extra flow in each pipe, averaged over the hydrants, mostly those with little pressure to spare
-  backbone(js, need = 500) {
+  backbone(js, need = NEED[0]) {
     const f = this.f,
       M = this.M,
       w = new Float64Array(this.L + 1),
@@ -759,11 +873,7 @@ export class Town {
     }
   }
   // One population level. `groups` = closures found so far (oldest first), each {k,t,p:[links]}. Yields progress so a page can stay alive.
-  *search(
-    groups0,
-    nothing,
-    { maxEval = 140, fire = 500, h0 = 0, score = 'len', mend = true, mix = null, soft = false } = {},
-  ) {
+  *search(groups0, nothing, { maxEval = 140, h0 = 0, score = 'len', mend = true, mix = null, soft = false } = {}) {
     this.homeSet = this.homeSet || new Set(this.homes);
     let groups = groups0.map((g) => ({ ...g })),
       n = 0,
@@ -786,15 +896,23 @@ export class Town {
     this.setTrim(new Set());
     this.start = null;
     this.owe(this.run(true));
+    this.hot();
     n++;
-    const F = this.fire(occ, fire),
-      okf = new Set(occ.filter((i) => F[i] >= FIRE)),
-      least = (i) => Math.min(F[i], Math.max(FIRE, Math.min(F[i] - SPARE, FIRE + SPARE))) - 1e-6,
-      weak = [...okf].sort((x, y) => F[x] - F[y]).slice(0, 12);
+    const can = this.able(),
+      okf = new Set(Object.keys(can).map(Number)),
+      least = (i) => Math.min(FIRE, can[i][1]) - NEAR / 2,
+      weak = [...okf].sort((x, y) => can[x][1] - can[y][1]).slice(0, 12);
     // Quick fire test for one closure: the blocks around it, the weakest blocks, and first of all those that failed most recently
+    // (with the tank levels of the last full run; the final audit uses those of the finished plan)
     const fireOK = (ch, g) => {
-      const js = [...new Set([...weak, ...this.near(g, ch)])].filter((i) => okf.has(i)),
-        bad = Object.entries(this.fire(js, fire, least)).find(([i, p]) => p < least(i));
+      const js = [...new Set([...weak, ...this.near(g, ch, 16)])].filter((i) => okf.has(i));
+      let bad;
+      this.f.time(1, 3 * STEP); // half-hour steps are enough to reject a closure; the audit takes ten minutes
+      for (const q of NEED) {
+        const few = js.filter((i) => can[i][0] === q);
+        bad = bad || (few.length && Object.entries(this.fire(few, q, least)).find(([i, p]) => p < least(i)));
+      }
+      this.f.time(1, STEP);
       if (!bad) return true;
       const i = +bad[0],
         at = weak.indexOf(i);
@@ -872,7 +990,8 @@ export class Town {
         const free = self.tanks.filter((t) => !self.ctlTank.has(t) && self.td[t]);
         if (!free.length || free.length > 4) return;
         const base = groups.filter((g) => g.k !== 'tank' && g.k !== 'trim'),
-          was = groups;
+          was = groups,
+          few = [...okf].filter((i, j) => !weak.includes(i) && j % Math.ceil(okf.size / 24) === 0);
         let best = null;
         for (let q = 0; q < 3 ** free.length; q++) {
           if (mix !== null && q !== mix) continue;
@@ -909,7 +1028,8 @@ export class Town {
           const y = self.attempt(true, 2);
           n++;
           if (!pOK(y.r)) continue;
-          const lost = Object.entries(self.fire([...okf], fire)).filter(([i, p]) => p < least(i)).length;
+          self.hot();
+          const lost = self.shorn(Object.fromEntries([...weak, ...few].map((i) => [i, can[i]])), least).length;
           const J =
             300 * wrong(y.r) +
             20 * lost +
@@ -961,6 +1081,7 @@ export class Town {
       n++;
       yield { n, cur: S.r, closed, k: 'wake' };
     }
+    this.hot();
     let cur = S.r,
       Q = S.fl;
     const add = (k, p, t) => {
@@ -982,7 +1103,7 @@ export class Town {
     let idle = 0;
     for (; n < maxEval;) {
       const g = this.adj(closed);
-      const bone = score === 'fire' ? this.backbone([...okf], fire) : null;
+      const bone = score === 'fire' ? this.backbone([...okf]) : null;
       const C = this.chains(closed)
         .filter((c) => !tried.has(c.join()))
         .map((c) => {
@@ -1031,6 +1152,7 @@ export class Town {
       }
       this.setClosed(closed);
       S = this.attempt(true);
+      if (acc) this.hot();
       n++;
       cur = S.r;
       Q = S.fl;
@@ -1042,19 +1164,6 @@ export class Town {
       lost = [],
       suspect = true;
     for (let k = 0; k < 60; k++) {
-      this.setClosed(closed);
-      this.setTrim(tm());
-      const o = this.fire([...okf], fire);
-      lost = [...okf].filter((i) => o[i] < least(i)).sort((x, y) => o[x] - o[y]);
-      if (lost.length && groups.length) {
-        weak.unshift(...lost.slice(0, 12).filter((i) => !weak.includes(i)));
-        const was = groups.length;
-        groups = replay(groups);
-        if (groups.length === was) groups.pop();
-        closed = closedOf(groups);
-        yield { n, cur, closed, k: 'wake' };
-        continue;
-      }
       const settle = () => {
         closed = closedOf(groups);
         this.setClosed(closed);
@@ -1064,7 +1173,19 @@ export class Town {
         n++;
         return pOK(after.r) && aOK(after.r) && this.served(closed);
       };
-      if (settle() || !groups.length) break;
+      const good = settle();
+      this.hot();
+      lost = this.shorn(can, least);
+      if (lost.length && groups.length) {
+        weak.unshift(...lost.slice(0, 12).filter((i) => !weak.includes(i)));
+        const was = groups.length;
+        groups = replay(groups);
+        if (groups.length === was) groups.pop();
+        closed = closedOf(groups);
+        yield { n, cur: after.r, closed, k: 'wake' };
+        continue;
+      }
+      if (good || !groups.length) break;
       // A resting or lowered tank is the usual cause. Try the plan without each of them before closures are given up from the end
       const all = groups,
         now = wrong(after.r);
@@ -1096,7 +1217,7 @@ export class Town {
       closed,
       groups,
       evals: n,
-      fire0: okf.size,
+      fire0: NEED.map((q) => [...okf].filter((i) => can[i][0] === q).length),
       lost: lost.length,
       hours: this.hoursStored(rt(), tm()),
       tanksResting: rt().size,

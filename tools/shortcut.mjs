@@ -1,6 +1,5 @@
 // The obvious shortcut, for comparison: keep the shortest route to every lived-in block and tank, close the rest.
 // Usage: node tools/shortcut.mjs [names]
-import { FIRE } from '../src/core.mjs';
 import { NAMES, load, shuffle, put, baseline, broken } from './common.mjs';
 
 for (const name of process.argv.slice(2).length ? process.argv.slice(2) : NAMES) {
@@ -45,9 +44,9 @@ for (const name of process.argv.slice(2).length ? process.argv.slice(2) : NAMES)
   for (let l = 1; l <= T.L; l++) if (T.lt[l] === 1 && !keep[l]) closed[l] = 1;
   const groups = [{ k: 'loop', p: [...closed.keys()].filter((l) => closed[l]) }];
   put(T, order, 0.5, groups);
-  const r = T.run(true, 4).r,
-    G = T.fire(base.fire);
+  const r = T.run(true, 4).r;
+  T.hot();
   console.log(
-    `${name}: ${(r.rest * 100).toFixed(0)}% closed, water age ${base.r.home.toFixed(0)} to ${r.home.toFixed(0)} h. Fire flow lost at ${base.fire.filter((i) => G[i] < FIRE).length} of ${base.fire.length} blocks, pressure below 30 psi at ${r.weak} of ${occ.length}. Broken: ${broken(T, base, r, groups).join(', ') || 'nothing'}`,
+    `${name}: ${(r.rest * 100).toFixed(0)}% closed, water age ${base.r.home.toFixed(0)} to ${r.home.toFixed(0)} h. Fire flow lost at ${T.shorn(base.can).length} of ${Object.keys(base.can).length} blocks, pressure below 30 psi at ${r.weak} of ${occ.length}. Broken: ${broken(T, base, r, groups).join(', ') || 'nothing'}`,
   );
 }

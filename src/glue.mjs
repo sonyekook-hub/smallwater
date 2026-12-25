@@ -33,18 +33,34 @@ onmessage = async ({ data: d }) => {
     if (d.cmd === 'check') {
       const t0 = performance.now(),
         T = await planned(d);
-      const o = T.run(true, 4),
-        occ = T.homes.filter((i) => !T.vac[i]);
-      // Fire flow: the blocks that have it with every pipe open, and how many of them still do
-      const now = T.fire(occ);
+      let told = 0,
+        n = 0;
+      T.tick = () => {
+        n++;
+        if (performance.now() - told < 400) return;
+        told = performance.now();
+        postMessage({ cmd: 'hydrant', n });
+      };
+      const o = T.run(true, 4);
+      // Fire flow: what each block can supply for two hours with every pipe open, and at how many blocks it still can
+      const now = Uint8Array.from(T.closed),
+        low = T.trim,
+        start = T.start;
       T.setClosed(new Uint8Array(T.L + 1));
       T.setTrim(new Set());
-      const before = T.fire(occ),
-        had = occ.filter((i) => before[i] >= FIRE);
+      T.start = null;
+      T.run(true, 4);
+      T.hot();
+      const can = T.able(),
+        had = Object.keys(can).length;
+      T.setClosed(now);
+      T.setTrim(low);
+      T.start = start;
+      T.hot();
       postMessage({
         cmd: 'check',
         r: sum(o.r),
-        fire: [had.filter((i) => now[i] >= FIRE).length, had.length],
+        fire: [had - T.shorn(can).length, had],
         ms: performance.now() - t0,
         L: T.L,
       });
@@ -115,7 +131,8 @@ onmessage = async ({ data: d }) => {
         g: o.groups.map((g) => ({ k: g.k, t: g.t, p: g.p, h: g.r && g.r.home })),
         hours: o.hours,
         hn: T.hoursStored(new Set()),
-        fire0: o.fire0,
+        fire0: o.fire0[0],
+        fire1: o.fire0[1],
         lost: o.lost,
         cut: T.breaks(o.closed).worst,
         cut0: T.breaks(new Uint8Array(T.L + 1)).worst,
